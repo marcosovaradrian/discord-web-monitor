@@ -1,0 +1,172 @@
+import asyncio
+import discord
+from discord import Client
+import undetected_chromedriver as uc
+from selenium.webdriver.common.by import By
+from selenium.webdriver.support.ui import WebDriverWait
+from selenium.webdriver.support import expected_conditions as EC
+
+TOKEN = "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX"
+CHANNEL_ID = 1460634252029726724
+CHECK_INTERVAL = 1800  # 30 minute
+
+MAX_EXP = {
+    95: 1524453130,
+    96: 1676898443,
+    97: 1844588288,
+    98: 2029047116,
+    99: 2050000000,
+    100: 2150000000,
+    101: 2210000000,
+    102: 2250000000,
+    103: 2280000000,
+    104: 2310000000,
+    105: 2340000000
+}
+
+THRESHOLD_LOW = 5    # lvl 95–99
+THRESHOLD_HIGH = 3   # lvl 100+
+
+previous_data = {}
+first_run = True
+
+
+class MyClient(Client):
+    async def setup_hook(self):
+        self.loop.create_task(checker(self))
+
+
+intents = discord.Intents.default()
+client = MyClient(intents=intents)
+
+
+def fetch_data():
+    data = {}
+
+    options = uc.ChromeOptions()
+    options.add_argument("--start-maximized")
+    options.add_argument("--disable-blink-features=AutomationControlled")
+    options.add_argument("--disable-infobars")
+    options.add_argument("--disable-notifications")
+    options.add_argument("--disable-extensions")
+
+    # ⚠️ NU setăm version_main → se aliniază automat la Chrome instalat
+    driver = uc.Chrome(
+        options=options,
+        use_subprocess=True,
+        version_main=146
+    )
+
+    try:
+        for page in range(1, 16):
+            driver.get(f"https://oficialmt2.ro/ranking/players/{page}")
+            wait = WebDriverWait(driver, 25)
+            wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, "table tbody tr")))
+
+            rows = driver.find_elements(By.CSS_SELECTOR, "table tbody tr")
+            for row in rows:
+                cols = row.find_elements(By.TAG_NAME, "td")
+                if len(cols) < 4:
+                    continue
+
+                name = cols[0].text.strip()
+                level = int(cols[2].text.strip())
+                exp = int(cols[3].text.strip())
+
+                if level >= 95:
+                    data[name] = {"level": level, "exp": exp}
+
+    finally:
+        driver.quit()
+
+    return data
+
+
+async def checker(client_instance):
+    global previous_data, first_run
+    await client_instance.wait_until_ready()
+    channel = client_instance.get_channel(CHANNEL_ID)
+
+    if channel:
+        await channel.send("✅ **Botul a pornit și funcționează!**")
+
+    while True:
+        print("[INFO] Verific EXP...")
+
+        try:
+            current = fetch_data()
+        except Exception as e:
+            print(f"[EROARE FETCH] {e}")
+            await asyncio.sleep(CHECK_INTERVAL)
+            continue
+
+        if first_run:
+            previous_data = current
+            first_run = False
+            print("[INFO] Prima rulare — date salvate.")
+            await asyncio.sleep(CHECK_INTERVAL)
+            continue
+
+        changes = []
+
+        for name, now in current.items():
+            if name not in previous_data:
+                continue
+
+            before = previous_data[name]
+            lvl_now = now["level"]
+            lvl_before = before["level"]
+            exp_now = now["exp"]
+            exp_before = before["exp"]
+
+            if lvl_now > lvl_before:
+                gain = (MAX_EXP[lvl_before] - exp_before) + exp_now
+            else:
+                gain = exp_now - exp_before
+
+            if gain <= 0:
+                continue
+
+            max_exp = MAX_EXP.get(lvl_now)
+            if not max_exp:
+                continue
+
+            percent = (gain / max_exp) * 100
+            threshold = THRESHOLD_HIGH if lvl_now >= 100 else THRESHOLD_LOW
+
+            if percent >= threshold:
+                changes.append({
+                    "name": name,
+                    "level": lvl_now,
+                    "gain": gain,
+                    "percent": percent
+                })
+
+        previous_data = current
+
+        if changes and channel:
+            changes.sort(key=lambda x: x["gain"], reverse=True)
+            message = "📈 **Creșteri EXP – ultimele 30 minute**\n\n"
+
+            for i, p in enumerate(changes, start=1):
+                line = (
+                    f"{i}️⃣ **{p['name']}** (Lvl {p['level']})\n"
+                    f"➕ {p['gain']:,} EXP ({p['percent']:.2f}%)\n\n"
+                )
+
+                if len(message) + len(line) > 3800:
+                    await channel.send(message)
+                    message = ""
+
+                message += line
+
+            if message:
+                await channel.send(message)
+        else:
+            print("[INFO] Nicio creștere peste prag.")
+
+        await asyncio.sleep(CHECK_INTERVAL)
+
+
+if __name__ == "__main__":
+    client.run(TOKEN)
